@@ -75,6 +75,9 @@ void YadPlugin::loadConfig(bool isInitial) {
 
     activeConfigPath_ = chosen;
     armWatchers(cfgDir);
+    // A reload recreates the exporters (counters restart at 0), so forget what was already logged.
+    seenSlow_.clear();
+    seenFail_.clear();
 
     std::string err;
     if (!engine_->loadConfigFromFile(activeConfigPath_.toStdString(), &err)) {
@@ -122,6 +125,7 @@ void YadPlugin::setActive(bool active) {
         nextRenderWallMs_ = yad::YadEngine::nextAlignedWallMs(nowWall, interval);
         pushFrame(engine_->getFrame(true, static_cast<std::time_t>(nowWall / 1000ULL)));
         engine_->step();
+        retuneStepTimer();
         stepTimer_->start();
     } else {
         stepTimer_->stop();
@@ -168,6 +172,38 @@ void YadPlugin::onStep() {
         const std::time_t wallSec = static_cast<std::time_t>(nowWall / 1000ULL);
         pushFrame(engine_->getFrame(true, wallSec));
         nextRenderWallMs_ = yad::YadEngine::advanceAlignedWallMs(nextRenderWallMs_, nowWall, interval);
+        logExporterDiagnostics();
+    }
+    retuneStepTimer();
+}
+
+// Each scrape phase (connect, request, response) waits for the next step() tick, so a fixed 50 ms
+// timer adds up to ~150 ms per scrape. Tick fast only while a fetch is in flight or due.
+void YadPlugin::retuneStepTimer() {
+    const int wantMs = engine_->hasActiveWork() ? 5 : 50;
+    if (stepTimer_->interval() != wantMs) stepTimer_->setInterval(wantMs);
+}
+
+void YadPlugin::logExporterDiagnostics() {
+    const auto diags = engine_->exporterDiagnostics();
+    seenSlow_.resize(diags.size(), 0);
+    seenFail_.resize(diags.size(), 0);
+    for (size_t i = 0; i < diags.size(); ++i) {
+        const auto &d = diags[i];
+        if (d.failCount != seenFail_[i]) {
+            seenFail_[i] = d.failCount;
+            qWarning().noquote() << QStringLiteral("[yad fail %1] fails=%2 err=%3")
+                                        .arg(QString::fromStdString(d.name))
+                                        .arg(d.failCount)
+                                        .arg(QString::fromStdString(d.lastError));
+        }
+        if (d.slowPollCount != seenSlow_[i]) {
+            seenSlow_[i] = d.slowPollCount;
+            qWarning().noquote() << QStringLiteral("[yad slow %1] #%2 %3")
+                                        .arg(QString::fromStdString(d.name))
+                                        .arg(d.slowPollCount)
+                                        .arg(QString::fromStdString(d.lastSlowPoll));
+        }
     }
 }
 
