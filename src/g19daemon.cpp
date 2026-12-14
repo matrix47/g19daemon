@@ -515,9 +515,11 @@ void G19daemon::loadPlugins() {
                 } else {
                     plugins.append(pluginint);
 
-                    if (pluginint->getName().compare(name) == 0) {
-                        activePlugin =
-                                getActivePlugins()[getActivePlugins().indexOf(pluginint)];
+                    // Restore the saved plugin only if it is still enabled:
+                    // a disabled one is not in getActivePlugins().
+                    if (pluginint->getName().compare(name) == 0 &&
+                        settings->value(name + "-enabled", true).toBool()) {
+                        activePlugin = pluginint;
                     }
                 }
             } else {
