@@ -72,8 +72,20 @@ To easily find the commands of the installed application you can use for example
 
 ## How to create own plugins
 
-Every plugin must implement the plugininterface.hpp file (can be find on the root of the project directory.
-Also after building the .so file the plugin need to be located into the plugin directory of the G19daemon installation (
-/usr/lib/g19daemon/0.1/plugins/).
+Every plugin must implement `PluginInterface` from `src/plugininterface.hpp` and install its .so into the
+plugin directory of the G19daemon installation (`/usr/lib/g19daemon/plugins/`).
+
+Plugins can also be built out of tree: `g19daemon` installs a small SDK (`plugininterface.hpp`, `gscreen.hpp`,
+`g19keys.hpp` under `/usr/include/g19daemon` and the `Gscreen` helper as a static library) with a CMake package:
+
+```cmake
+find_package(G19Daemon 0.6 REQUIRED)
+qt_add_library(myplugin SHARED myplugin.cpp myplugin.hpp)
+target_link_libraries(myplugin PRIVATE G19Daemon::sdk)
+install(TARGETS myplugin LIBRARY DESTINATION ${G19DAEMON_PLUGINS_DIR})
+```
+
+The interface ID (`G19DAEMON_PLUGIN_IID`) carries a version. The daemon skips plugins built for another version,
+so rebuild out-of-tree plugins whenever it changes.
 
 Best is to use the helloworld plugin to make you familiar with the way the plugin system works.

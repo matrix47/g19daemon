@@ -1,0 +1,11 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Qt6 COMPONENTS Core Gui)
+
+include("${CMAKE_CURRENT_LIST_DIR}/G19DaemonTargets.cmake")
+
+# Where g19daemon looks for plugins, relative to the install prefix.
+set(G19DAEMON_PLUGINS_DIR "@PLUGINS_DIR@")
+
+check_required_components(G19Daemon)

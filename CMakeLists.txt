@@ -72,6 +72,54 @@ install(PROGRAMS src/g19daemon.desktop DESTINATION share/applications)
 install(FILES helper/80-hid-g19.rules DESTINATION /etc/udev/rules.d)
 install(FILES src/images/g19daemon.png DESTINATION /usr/share/icons)
 
+# Plugin SDK: lets plugins be built out of tree with
+#   find_package(G19Daemon REQUIRED)
+#   target_link_libraries(myplugin PRIVATE G19Daemon::sdk)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(G19DAEMON_SDK_VERSION
+    "${CPACK_PACKAGE_VERSION_MAJOR}.${CPACK_PACKAGE_VERSION_MINOR}.${CPACK_PACKAGE_VERSION_PATCH}")
+set(G19DAEMON_SDK_HEADERS
+    src/gscreen.hpp
+    src/plugininterface.hpp
+    src/g19keys.hpp
+)
+set(G19DAEMON_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/G19Daemon)
+
+add_library(g19daemon_sdk STATIC src/gscreen.cpp ${G19DAEMON_SDK_HEADERS})
+add_library(G19Daemon::sdk ALIAS g19daemon_sdk)
+set_target_properties(g19daemon_sdk PROPERTIES
+    OUTPUT_NAME g19daemon-sdk
+    EXPORT_NAME sdk
+    POSITION_INDEPENDENT_CODE ON
+)
+target_compile_options(g19daemon_sdk PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
+target_include_directories(g19daemon_sdk PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/g19daemon>
+)
+target_link_libraries(g19daemon_sdk PUBLIC Qt6::Core Qt6::Gui)
+
+install(TARGETS g19daemon_sdk EXPORT G19DaemonTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES ${G19DAEMON_SDK_HEADERS}
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/g19daemon)
+install(EXPORT G19DaemonTargets
+    NAMESPACE G19Daemon::
+    DESTINATION ${G19DAEMON_CMAKE_DIR})
+configure_package_config_file(cmake/G19DaemonConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/G19DaemonConfig.cmake
+    INSTALL_DESTINATION ${G19DAEMON_CMAKE_DIR})
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/G19DaemonConfigVersion.cmake
+    VERSION ${G19DAEMON_SDK_VERSION}
+    COMPATIBILITY SameMinorVersion)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/G19DaemonConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/G19DaemonConfigVersion.cmake
+    DESTINATION ${G19DAEMON_CMAKE_DIR})
+
 #add_subdirectory(src/plugins/helloworld)
 add_subdirectory(src/plugins/keybacklight)
 add_subdirectory(src/plugins/backlight)

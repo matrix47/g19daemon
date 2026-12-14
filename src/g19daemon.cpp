@@ -520,6 +520,10 @@ void G19daemon::loadPlugins() {
                                 getActivePlugins()[getActivePlugins().indexOf(pluginint)];
                     }
                 }
+            } else {
+                qWarning() << "Skipping plugin" << filename
+                           << "- not built for" << G19DAEMON_PLUGIN_IID;
+                pluginLoader.unload();
             }
         } else {
             QErrorMessage err(this);

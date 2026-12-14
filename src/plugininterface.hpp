@@ -56,6 +56,11 @@ public:
 private:
 };
 
-Q_DECLARE_INTERFACE(PluginInterface, "PluginInterface");
+// Bump the version whenever PluginInterface, gAction or Gscreen changes in a
+// way that breaks plugins built against an older SDK: the daemon then skips
+// such plugins (qobject_cast fails) instead of crashing in them.
+#define G19DAEMON_PLUGIN_IID "g19daemon.PluginInterface/1"
+
+Q_DECLARE_INTERFACE(PluginInterface, G19DAEMON_PLUGIN_IID);
 
 #endif
