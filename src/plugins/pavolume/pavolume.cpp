@@ -20,175 +20,220 @@
 #include "pavolume.hpp"
 #include "../../g19daemon.hpp"
 #include <QImage>
+#include <QMetaObject>
 #include <QPainter>
 #include <QSettings>
 #include <QString>
-#include <QtConcurrent/QtConcurrent>
 #include <QtCore>
-#include <iostream>
+#include <algorithm>
+#include <cmath>
 #include <pulse/pulseaudio.h>
 #include <pulse/thread-mainloop.h>
 
-int lastvol = 0;
-int lastmute = 0;
+namespace {
 
-void sink_cb(pa_context *c, const pa_sink_info *info, int eol, void *userdata) {
-    PAVolume *pav = static_cast<PAVolume *>(userdata);
-    int vol;
-
-    if (eol > 0)
+void sink_cb(pa_context * /*c*/, const pa_sink_info *info, int eol, void *userdata) {
+    auto *pav = static_cast<PAVolume *>(userdata);
+    if (eol > 0 || !info) {
         return;
+    }
 
-    vol = info->volume.values[0] / 655;
+    // Ignore events from non-default sinks (e.g. hardware outputs kept at 100%).
+    if (!pav->defaultSinkName.empty()) {
+        if (!info->name || pav->defaultSinkName != info->name) {
+            return;
+        }
+    }
 
-    if ((vol != lastvol) || (info->mute != lastmute)) {
-        pav->setVolume(vol, (info->mute != 0));
-        lastvol = vol;
-        lastmute = info->mute;
+    const pa_volume_t avg = pa_cvolume_avg(&info->volume);
+    const int vol = static_cast<int>(std::lround(
+        static_cast<double>(avg) * 100.0 / static_cast<double>(PA_VOLUME_NORM)));
+    const bool mute = (info->mute != 0);
+
+    if (!pav->sinkInitialized) {
+        pav->lastVol = vol;
+        pav->lastMute = mute;
+        pav->sinkInitialized = true;
+        return;
+    }
+
+    if (vol != pav->lastVol || mute != pav->lastMute) {
+        pav->lastVol = vol;
+        pav->lastMute = mute;
+        pav->setVolume(vol, mute);
+    }
+}
+
+void server_info_cb(pa_context *c, const pa_server_info *info, void *userdata) {
+    auto *pav = static_cast<PAVolume *>(userdata);
+    if (!info || !info->default_sink_name || info->default_sink_name[0] == '\0') {
+        return;
+    }
+
+    const std::string newDefault(info->default_sink_name);
+    if (newDefault != pav->defaultSinkName) {
+        pav->defaultSinkName = newDefault;
+        pav->sinkInitialized = false;
+        if (pa_operation *o = pa_context_get_sink_info_by_name(
+                c, pav->defaultSinkName.c_str(), sink_cb, pav)) {
+            pa_operation_unref(o);
+        }
     }
 }
 
 void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t index,
                   void *userdata) {
-    PAVolume *pav = static_cast<PAVolume *>(userdata);
-    pa_operation *o;
+    auto *pav = static_cast<PAVolume *>(userdata);
+    const auto facility = t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
+    const auto type = t & PA_SUBSCRIPTION_EVENT_TYPE_MASK;
 
-    switch (t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) {
-        case PA_SUBSCRIPTION_EVENT_SINK:
-            if ((t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE) {
-            } else {
-                if (!(o = pa_context_get_sink_info_by_index(c, index, sink_cb, pav))) {
-                    qDebug() << "pa_context_get_source_info_by_index() failed";
-                }
-                pa_operation_unref(o);
-            }
-            break;
+    if (facility == PA_SUBSCRIPTION_EVENT_SERVER) {
+        if (pa_operation *o = pa_context_get_server_info(c, server_info_cb, pav)) {
+            pa_operation_unref(o);
+        }
+    } else if (facility == PA_SUBSCRIPTION_EVENT_SINK && type != PA_SUBSCRIPTION_EVENT_REMOVE) {
+        if (pa_operation *o = pa_context_get_sink_info_by_index(c, index, sink_cb, pav)) {
+            pa_operation_unref(o);
+        }
     }
 }
 
 void state_cb(pa_context *c, void *userdata) {
-    PAVolume *pav = static_cast<PAVolume *>(userdata);
-    pa_operation *o;
+    auto *pav = static_cast<PAVolume *>(userdata);
 
     switch (pa_context_get_state(c)) {
+        case PA_CONTEXT_READY: {
+            pa_context_set_subscribe_callback(c, subscribe_cb, pav);
+            const auto mask = static_cast<pa_subscription_mask_t>(
+                PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SERVER);
+            if (pa_operation *o = pa_context_subscribe(c, mask, nullptr, nullptr)) {
+                pa_operation_unref(o);
+            } else {
+                qDebug() << "pa_context_subscribe() failed";
+            }
+            if (pa_operation *o = pa_context_get_server_info(c, server_info_cb, pav)) {
+                pa_operation_unref(o);
+            }
+            break;
+        }
+        case PA_CONTEXT_FAILED:
+            pav->sinkInitialized = false;
+            pav->defaultSinkName.clear();
+            break;
         case PA_CONTEXT_UNCONNECTED:
         case PA_CONTEXT_CONNECTING:
         case PA_CONTEXT_AUTHORIZING:
         case PA_CONTEXT_SETTING_NAME:
-            break;
-
-        case PA_CONTEXT_READY:
-            pa_context_set_subscribe_callback(c, subscribe_cb, pav);
-            if (!(o = pa_context_subscribe(
-                    c, (pa_subscription_mask_t) (PA_SUBSCRIPTION_MASK_SINK), nullptr,
-                    nullptr))) {
-                qDebug() << "pa_context_subscribe() failed";
-                return;
-            }
-
-            pa_operation_unref(o);
-
-            break;
-
-        case PA_CONTEXT_FAILED:
-            pa_context_unref(pav->pa_ctx);
-            pav->pa_ctx = nullptr;
-
-            break;
-
         case PA_CONTEXT_TERMINATED:
         default:
             break;
     }
 }
 
+}  // namespace
+
 PAVolume::PAVolume() {
     Q_INIT_RESOURCE(pavolume);
 
-    QImage icon(":/pavolume/icon.png");
-
-    isMuted = false;
-    isActive = false;
+    QImage icon(QStringLiteral(":/pavolume/icon.png"));
     screen = new Gscreen(icon, tr("Volume"));
+    settings = new QSettings(QStringLiteral("G19Daemon"), QStringLiteral("G19Daemon"));
 
-    // Create a mainloop API and connection to the default server
+    blinkTimer = new QTimer(this);
+    blinkTimer->setInterval(100);
+    connect(blinkTimer, &QTimer::timeout, this, &PAVolume::BlinkKeyBackground);
+
+    hideTimer = new QTimer(this);
+    hideTimer->setSingleShot(true);
+    hideTimer->setInterval(2000);
+    connect(hideTimer, &QTimer::timeout, this, &PAVolume::onHideTimeout);
+
     pa_ml = pa_threaded_mainloop_new();
-    pa_mlapi = pa_threaded_mainloop_get_api(pa_ml);
-    pa_ctx = pa_context_new(pa_mlapi, "test");
-
-    // This function connects to the pulse server
-    pa_context_connect(pa_ctx, nullptr, PA_CONTEXT_NOFLAGS, nullptr);
-
-    // This function defines a callback so the server will tell us it's state.
-    // Our callback will wait for the state to be ready.  The callback will
-    // modify the variable to 1 so we know when we have a connection and it's
-    // ready.
-    // If there's an error, the callback will set pa_ready to 2
-    pa_context_set_state_callback(pa_ctx, state_cb, this);
-    pa_threaded_mainloop_start(pa_ml);
-
-    connect(this, SIGNAL(volumeChanged()), this, SLOT(doVolumeChanged()));
-    connect(this, SIGNAL(Release()), this, SLOT(doRelease()));
-
-    settings = new QSettings("G19Daemon", "G19Daemon");
-    timer = new QTimer(this);
-    connect(timer, SIGNAL(timeout()), this, SLOT(BlinkKeyBackground()));
+    if (pa_ml) {
+        pa_mlapi = pa_threaded_mainloop_get_api(pa_ml);
+        pa_ctx = pa_context_new(pa_mlapi, "g19daemon-volume");
+        if (pa_ctx) {
+            pa_context_set_state_callback(pa_ctx, state_cb, this);
+            pa_context_connect(pa_ctx, nullptr, PA_CONTEXT_NOFLAGS, nullptr);
+            pa_threaded_mainloop_start(pa_ml);
+        }
+    }
 }
 
 PAVolume::~PAVolume() {
-    timer->stop();
+    if (blinkTimer) blinkTimer->stop();
+    if (hideTimer) hideTimer->stop();
 
-    if (pa_ctx) {
-        pa_context_disconnect(pa_ctx);
-        pa_context_unref(pa_ctx);
+    if (pa_ml) {
+        pa_threaded_mainloop_lock(pa_ml);
+        if (pa_ctx) {
+            pa_context_set_state_callback(pa_ctx, nullptr, nullptr);
+            pa_context_set_subscribe_callback(pa_ctx, nullptr, nullptr);
+            pa_context_disconnect(pa_ctx);
+            pa_context_unref(pa_ctx);
+            pa_ctx = nullptr;
+        }
+        pa_threaded_mainloop_unlock(pa_ml);
+        pa_threaded_mainloop_stop(pa_ml);
+        pa_threaded_mainloop_free(pa_ml);
+        pa_ml = nullptr;
     }
 
-    pa_threaded_mainloop_free(pa_ml);
-
     delete screen;
-    delete timer;
     delete settings;
 }
 
 void PAVolume::setVolume(int vol, bool mute) {
+    QMetaObject::invokeMethod(
+        this,
+        [this, vol, mute]() { onVolumeChanged(vol, mute); },
+        Qt::QueuedConnection);
+}
+
+void PAVolume::onVolumeChanged(int vol, bool mute) {
     volume = vol;
     isMuted = mute;
 
-    emit volumeChanged();
-
-    if (!future.isRunning())
-        future = QtConcurrent::run([this] { eventThread(); });
-
-    ftime = QTime::currentTime().addSecs(2);
-}
-
-void PAVolume::doVolumeChanged() {
-    emit doAction(grabFocus, nullptr);
+    if (!hasFocus) {
+        hasFocus = true;
+        emit doAction(grabFocus, nullptr);
+    }
 
     if (!isMuted) {
-        if (timer->isActive()) {
-            timer->stop();
+        if (blinkTimer->isActive()) {
+            blinkTimer->stop();
         }
         setKeybackground();
+    } else if (!blinkTimer->isActive()) {
+        blinkTimer->start();
     }
-    paint();
 
-    if (isMuted) {
-        timer->start(100);
+    paint();
+    hideTimer->start();
+}
+
+void PAVolume::onHideTimeout() {
+    if (blinkTimer->isActive()) {
+        blinkTimer->stop();
+    }
+    if (hasFocus) {
+        hasFocus = false;
+        emit doAction(restoreKeyBackground, nullptr);
+        emit doAction(releaseFocus, nullptr);
     }
 }
 
 void PAVolume::setKeybackground() {
     QColor color;
+    const int clamped = std::clamp(volume, 0, 100);
 
     color.setBlue(0);
-
-    if (volume < 50) {
-        color.setRed(volume * 5.1);
+    if (clamped < 50) {
+        color.setRed(static_cast<int>(clamped * 5.1));
         color.setGreen(255);
-    } else if (volume > 50) {
+    } else if (clamped > 50) {
         color.setRed(255);
-        color.setGreen(255 - ((volume - 50) * 5.1));
+        color.setGreen(static_cast<int>(255 - ((clamped - 50) * 5.1)));
     } else {
         color.setRed(255);
         color.setGreen(255);
@@ -199,35 +244,34 @@ void PAVolume::setKeybackground() {
 
 QString PAVolume::getName() { return tr("Volume"); }
 
-void PAVolume::lKeys(int keys) {}
+void PAVolume::lKeys(int /*keys*/) {}
 
-void PAVolume::mKeys(int keys) {}
+void PAVolume::mKeys(int /*keys*/) {}
 
 void PAVolume::setActive(bool active) {
     isActive = active;
-
-    if (isActive)
+    if (isActive) {
         paint();
+    }
 }
 
 void PAVolume::paint() {
-    QPainter *p;
-    QFont header("DejaVuSans", 20);
+    QFont header(QStringLiteral("DejaVuSans"), 20);
     QString s;
     int pos;
 
-    QImage sound(":/pavolume/sound.png");
+    QImage sound(QStringLiteral(":/pavolume/sound.png"));
 
-    p = screen->begin();
+    QPainter *p = screen->begin();
     p->drawImage((320 - sound.width()) / 2, (146 - sound.height()) / 2, sound);
     p->setFont(header);
 
     if (isMuted) {
-        s = "Muted";
+        s = QStringLiteral("Muted");
         pos = 0;
     } else {
-        s = QString::number(volume) + "%";
-        pos = volume;
+        s = QString::number(volume) + QStringLiteral("%");
+        pos = std::clamp(volume, 0, 100);
     }
 
     screen->drawVGuage(5, 171, 310, 30, pos);
@@ -237,27 +281,16 @@ void PAVolume::paint() {
     emit doAction(displayScreen, screen);
 }
 
-void PAVolume::eventThread() {
-    QTime t = QTime::currentTime();
-    QColor color;
-
-    while (t < ftime) {
-        t = QTime::currentTime();
-    }
-    future.cancel();
-    emit Release();
-    emit doAction(restoreKeyBackground, nullptr);
-}
-
 void PAVolume::BlinkKeyBackground() {
     static int red = 0;
     static bool up = true;
     QColor color;
 
-    if (up & (red < 255))
+    if (up && (red < 255)) {
         red += 20;
-    else
+    } else {
         red -= 20;
+    }
 
     if (red >= 255) {
         up = false;
@@ -275,10 +308,8 @@ void PAVolume::BlinkKeyBackground() {
     emit doAction(setKeyBackground, &color);
 }
 
-void PAVolume::doRelease() { emit doAction(releaseFocus, nullptr); }
-
 bool PAVolume::isPopup() { return true; }
 
-QImage PAVolume::getIcon() { return QImage(":/pavolume/menu_icon.png"); }
+QImage PAVolume::getIcon() { return QImage(QStringLiteral(":/pavolume/menu_icon.png")); }
 
 QObject *PAVolume::getQObject() { return this; }

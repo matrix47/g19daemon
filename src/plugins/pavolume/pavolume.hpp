@@ -23,76 +23,59 @@
 #include "../../gscreen.hpp"
 #include "../../plugininterface.hpp"
 #include <QSettings>
-#include <QtConcurrent/QtConcurrent>
 #include <QtCore>
 #include <QtPlugin>
 #include <pulse/pulseaudio.h>
+#include <string>
 
 class PAVolume : public QObject, public PluginInterface {
-Q_OBJECT
-
+    Q_OBJECT
     Q_INTERFACES(PluginInterface)
-
     Q_PLUGIN_METADATA(IID "your-string-here")
 
 public:
-    pa_threaded_mainloop *pa_ml;
-    pa_mainloop_api *pa_mlapi;
-    pa_operation *pa_op;
-    pa_context *pa_ctx;
+    pa_threaded_mainloop *pa_ml = nullptr;
+    pa_mainloop_api *pa_mlapi = nullptr;
+    pa_context *pa_ctx = nullptr;
+
+    // Accessed only on the PulseAudio threaded mainloop thread.
+    std::string defaultSinkName;
+    bool sinkInitialized = false;
+    int lastVol = -1;
+    bool lastMute = false;
 
     PAVolume();
-
     ~PAVolume() override;
 
     void lKeys(int keys) override;
-
     QString getName() override;
-
     QImage getIcon() override;
-
     void setActive(bool active) override;
-
     void setVolume(int vol, bool mute);
-
     bool isPopup() override;
-
     QObject *getQObject() override;
-
     void mKeys(int keys) override;
 
-    void eventThread();
-
 private:
-    QSettings *settings;
-    Gscreen *screen;
-    bool isActive;
-    int volume;
-    bool isMuted;
-    QFuture<void> future;
-    QTime ftime;
-    QTimer *timer;
+    QSettings *settings = nullptr;
+    Gscreen *screen = nullptr;
+    bool isActive = false;
+    bool hasFocus = false;
+    int volume = 0;
+    bool isMuted = false;
+    QTimer *blinkTimer = nullptr;
+    QTimer *hideTimer = nullptr;
 
     void paint();
-
     void setKeybackground();
 
 private slots:
-
+    void onVolumeChanged(int vol, bool mute);
+    void onHideTimeout();
     void BlinkKeyBackground();
 
-public slots:
-
-    void doVolumeChanged();
-
-    void doRelease();
-
 signals:
-
-    void doAction(gAction action, void *data); // Signal to draw img on screen
-    void volumeChanged();
-
-    void Release();
+    void doAction(gAction action, void *data);
 };
 
 #endif // PAVOLUME_H
