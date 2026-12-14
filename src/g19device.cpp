@@ -23,6 +23,8 @@
 #include <QtConcurrent/QtConcurrent>
 #include <QtCore/QObject>
 #include <QtGui/QImage>
+#include <chrono>
+#include <cstring>
 #include <libusb.h>
 #include <thread>
 
@@ -473,34 +475,42 @@ void G19Device::submitDataTransfer() {
 }
 
 void G19Device::updateLcd(QImage *image) {
-    int index, x, y;
-    int color;
-    QRgb *rowData;
-    QRgb pixelData;
-
-    if (!isDeviceConnected) {
+    if (!isDeviceConnected || isClosing || image == nullptr) {
         return;
     }
 
-    for (index = 0; index < 512; index++) {
-        dataBuff[index] = hdata[index];
+    while (isTransfering) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
 
-    for (x = 0; x < 320; x++) {
-        for (y = 0; y < 240; y++) {
-            rowData = (QRgb *) image->scanLine(y);
-            pixelData = rowData[x];
-            color = (qRed(pixelData) / 8) << 11;
-            color |= (qGreen(pixelData) / 4) << 5;
-            color |= (qBlue(pixelData) / 8);
-            dataBuff[index++] = (unsigned char) (color & 0xFF);
-            dataBuff[index++] = (unsigned char) (color >> 8);
+    if (!isDeviceConnected || isClosing) {
+        return;
+    }
+
+    std::memcpy(dataBuff, hdata, 512);
+
+    const QImage converted = (image->format() == QImage::Format_RGB32 ||
+                              image->format() == QImage::Format_ARGB32 ||
+                              image->format() == QImage::Format_ARGB32_Premultiplied)
+                                     ? *image
+                                     : image->convertToFormat(QImage::Format_RGB32);
+    const auto *bits = reinterpret_cast<const uint32_t *>(converted.constBits());
+    const int stride = converted.bytesPerLine() / static_cast<int>(sizeof(uint32_t));
+
+    unsigned char *dst = dataBuff + 512;
+    for (int x = 0; x < 320; ++x) {
+        const uint32_t *col = bits + x;
+        for (int y = 0; y < 240; ++y) {
+            const uint32_t px = col[y * stride];
+            const uint32_t color = ((px >> 8) & 0xF800u) |
+                                   ((px >> 5) & 0x07E0u) |
+                                   ((px >> 3) & 0x001Fu);
+            dst[0] = static_cast<unsigned char>(color & 0xFFu);
+            dst[1] = static_cast<unsigned char>(color >> 8);
+            dst += 2;
         }
     }
 
-    while (isTransfering) {
-        std::this_thread::yield();
-    }
     isTransfering = true;
     dataTransfer = libusb_alloc_transfer(0);
     dataTransfer->flags = LIBUSB_TRANSFER_FREE_TRANSFER;
