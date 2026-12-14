@@ -96,6 +96,15 @@ set_target_properties(g19daemon_sdk PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 target_compile_options(g19daemon_sdk PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
+# The archive is installed, and packagers strip it: with distro LTO flags
+# (makepkg's -flto=auto) its objects would hold only LTO bytecode, which strip
+# removes, leaving an empty library. Plain objects survive stripping.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(g19daemon_sdk PRIVATE -fno-lto)
+endif()
+# Plugins linking the SDK must resolve everything at link time, so a missing
+# symbol fails their build instead of g19daemon's plugin loader.
+target_link_options(g19daemon_sdk INTERFACE "LINKER:--no-undefined")
 target_include_directories(g19daemon_sdk PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/g19daemon>
