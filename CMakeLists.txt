@@ -65,6 +65,7 @@ qt_add_resources(g19daemon_QRC src/g19daemon.qrc)
 set(QT_DEFAULT_MAJOR_VERSION 6 CACHE STRING "Qt version to use, defaults to 6")
 
 add_executable(g19daemon ${g19daemon_SRC} ${g19daemon_QRC})
+target_compile_options(g19daemon PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
 target_link_libraries(g19daemon ${Qt6Core_LIBRARIES} ${Qt6Gui_LIBRARIES} ${Qt6Widgets_LIBRARIES} ${LIBUSB_1_LIBRARIES} ${PULSEAUDIO_LIBRARY} ${PULSEAUDIO_MAINLOOP_LIBRARY})
 
 install(TARGETS g19daemon RUNTIME DESTINATION bin)
