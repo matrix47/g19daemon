@@ -25,7 +25,8 @@ set(pavolume_SRC
 qt_add_resources(pavolume_QRC pavolume.qrc)
 
 qt_add_library(pavolume SHARED ${pavolume_SRC} ${pavolume_QRC})
-target_link_libraries(pavolume ${Qt6Core_LIBRARIES} ${Qt6Gui_LIBRARIES})
+target_compile_options(pavolume PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O2>)
+target_link_libraries(pavolume ${Qt6Core_LIBRARIES} ${Qt6Gui_LIBRARIES} ${PULSEAUDIO_LIBRARY})
 
 message("Plugins dir ${PLUGINS_DIR}")
 install(TARGETS pavolume LIBRARY DESTINATION ${PLUGINS_DIR})
